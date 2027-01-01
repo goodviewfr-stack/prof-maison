@@ -10,13 +10,14 @@ class Asr {
   final SendPort _input;
 
   static Future<Asr> start(
-      Models m, String lang, void Function(String) onText) async {
+      Models m, String lang, void Function(String, String) onText) async {
+    // lang vide : Whisper détecte la langue de chaque phrase.
     final port = ReceivePort();
     final isolate = await Isolate.spawn(_run,
         [port.sendPort, m.encoder, m.decoder, m.tokens, m.vad, lang]);
     final events = port.asBroadcastStream();
     final input = await events.first as SendPort;
-    events.listen((t) => onText(t as String));
+    events.listen((t) => onText((t as List)[0], t[1]));
     return Asr._(isolate, input);
   }
 
@@ -74,10 +75,15 @@ void _run(List<Object> a) {
       final stream = asr.createStream();
       stream.acceptWaveform(samples: vad.front().samples, sampleRate: 16000);
       asr.decode(stream);
-      final text = asr.getResult(stream).text.trim();
+      final result = asr.getResult(stream);
+      final text = result.text.trim();
+      // « <|fr|> » ou « fr » selon la version.
+      final lang = (a[5] as String).isNotEmpty
+          ? a[5] as String
+          : result.lang.replaceAll(RegExp('[^a-z]'), '');
       stream.free();
       vad.pop();
-      if (!_noise.hasMatch(text)) out.send(text);
+      if (!_noise.hasMatch(text)) out.send([text, lang]);
     }
   });
 }
