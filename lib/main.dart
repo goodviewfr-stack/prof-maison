@@ -32,16 +32,21 @@ void main() => runApp(MaterialApp(
     ));
 
 class Phrase {
-  Phrase(this.time, this.src, this.dst);
+  Phrase(this.time, this.src, this.dst, [this.dst2]);
   final DateTime time;
   final String src;
   String dst;
+  String? dst2; // deuxième langue
   bool revealed = false;
 
-  Map<String, Object> toJson() =>
-      {'t': time.toIso8601String(), 's': src, 'd': dst};
+  Map<String, Object> toJson() => {
+        't': time.toIso8601String(),
+        's': src,
+        'd': dst,
+        if (dst2 != null) 'e': dst2!,
+      };
   static Phrase fromJson(Map j) =>
-      Phrase(DateTime.parse(j['t']), j['s'], j['d']);
+      Phrase(DateTime.parse(j['t']), j['s'], j['d'], j['e']);
 }
 
 class Home extends StatefulWidget {
@@ -53,15 +58,18 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   final phrases = <Phrase>[];
   final recorder = AudioRecorder();
-  String from = 'fr', to = 'en', size = 'small';
+  String from = 'fr', to = 'en', to2 = 'es', size = 'small'; // to2 vide : aucune
   String status = 'Appuie sur Écouter';
   bool listening = false, busy = false, quiz = false, dim = false;
   late String dir;
   Asr? asr;
-  Translator? translator;
+  var translators = <Translator>[];
   StreamSubscription? mic;
   Future<void> queue = Future.value(); // traductions dans l'ordre
   ({String url, int build})? update;
+  int? offered;
+  late final Timer updateTimer;
+  late final AppLifecycleListener lifecycle;
 
   File get history => File('$dir/history.jsonl');
   File get settings => File('$dir/settings.json');
@@ -71,12 +79,49 @@ class _HomeState extends State<Home> {
     super.initState();
     load();
     lookForUpdate();
-    Timer.periodic(const Duration(hours: 1), (_) => lookForUpdate());
+    updateTimer =
+        Timer.periodic(const Duration(minutes: 5), (_) => lookForUpdate());
+    // Vérifie aussi au retour sur l'appli.
+    lifecycle = AppLifecycleListener(onResume: lookForUpdate);
+  }
+
+  @override
+  void dispose() {
+    updateTimer.cancel();
+    lifecycle.dispose();
+    super.dispose();
   }
 
   Future<void> lookForUpdate() async {
     final u = await checkUpdate();
-    if (mounted && u != null) setState(() => update = u);
+    if (!mounted || u == null) return;
+    setState(() => update = u);
+    if (offered == u.build) return; // déjà proposée : il reste le bandeau
+    offered = u.build;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Mise à jour disponible'),
+        content: Text('Version ${u.build}', style: const TextStyle(fontSize: 20)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Plus tard', style: TextStyle(fontSize: 20))),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Installer', style: TextStyle(fontSize: 20))),
+        ],
+      ),
+    );
+    if (ok == true) await install();
+  }
+
+  Future<void> install() async {
+    try {
+      await installUpdate(update!.url, say);
+    } catch (e) {
+      say('Mise à jour impossible : $e');
+    }
   }
 
   Future<void> load() async {
@@ -85,6 +130,7 @@ class _HomeState extends State<Home> {
       final j = jsonDecode(settings.readAsStringSync());
       from = j['from'];
       to = j['to'];
+      to2 = j['to2'] ?? to2;
       size = j['size'];
     }
     if (history.existsSync()) {
@@ -107,14 +153,19 @@ class _HomeState extends State<Home> {
       if (!await recorder.hasPermission()) throw 'Micro refusé';
       final models = Models(dir, size);
       await models.ensure(say);
-      translator = Translator(from, to);
-      await translator!.prepare(say);
+      translators = [
+        for (final l in [to, if (to2.isNotEmpty && to2 != to) to2])
+          Translator(from, l)
+      ];
+      for (final t in translators) {
+        await t.prepare(say);
+      }
       say('Chargement de la reconnaissance vocale…');
       asr = await Asr.start(models, from, onText);
       await openMic();
       await WakelockPlus.enable();
       listening = true;
-      say('J\'écoute (${langs[from]} → ${langs[to]})');
+      say('J\'écoute ($route)');
     } catch (e) {
       await stop();
       say('Erreur : $e');
@@ -138,11 +189,16 @@ class _HomeState extends State<Home> {
     try {
       await recorder.stop();
       await openMic();
-      say('J\'écoute (${langs[from]} → ${langs[to]})');
+      say('J\'écoute ($route)');
     } catch (_) {
       reopen();
     }
   }
+
+  String get route => [
+        '${langs[from]} → ${langs[to]}',
+        if (to2.isNotEmpty && to2 != to) langs[to2],
+      ].join(' + ');
 
   Future<void> stop() async {
     listening = false;
@@ -151,22 +207,32 @@ class _HomeState extends State<Home> {
     asr?.stop();
     asr = null;
     await queue;
-    translator?.close();
-    translator = null;
+    for (final t in translators) {
+      t.close();
+    }
+    translators = [];
     await WakelockPlus.disable();
     say('En pause');
   }
 
   void onText(String text) {
-    final t = translator;
-    if (t == null) return;
-    final p = Phrase(DateTime.now(), text, '…');
+    final ts = translators;
+    if (ts.isEmpty) return;
+    final p = Phrase(DateTime.now(), text, '…', ts.length > 1 ? '…' : null);
     setState(() => phrases.add(p));
-    queue = queue.then((_) async {
+    Future<String> tr(Translator t) async {
       try {
-        p.dst = await t.translate(text);
+        return await t.translate(text);
       } catch (e) {
-        p.dst = '(traduction impossible : $e)';
+        return '(traduction impossible : $e)';
+      }
+    }
+
+    queue = queue.then((_) async {
+      p.dst = await tr(ts[0]);
+      if (ts.length > 1) {
+        if (mounted) setState(() {});
+        p.dst2 = await tr(ts[1]);
       }
       history.writeAsStringSync('${jsonEncode(p.toJson())}\n',
           mode: FileMode.append);
@@ -180,7 +246,9 @@ class _HomeState extends State<Home> {
         phrases.map((p) => '${jsonEncode(p.toJson())}\n').join());
   }
 
-  Widget langMenu(String value, void Function(String) set) => Flexible(
+  Widget langMenu(String value, void Function(String) set,
+          {bool none = false}) =>
+      Flexible(
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: BoxDecoration(
@@ -195,6 +263,8 @@ class _HomeState extends State<Home> {
                   fontWeight: FontWeight.bold,
                   color: Colors.white),
               items: [
+                if (none)
+                  const DropdownMenuItem(value: '', child: Text('—')),
                 for (final e in langs.entries)
                   DropdownMenuItem(
                       value: e.key,
@@ -210,7 +280,8 @@ class _HomeState extends State<Home> {
   void change(void Function() f) {
     setState(f);
     settings.writeAsStringSync(
-        jsonEncode({'from': from, 'to': to, 'size': size}));
+        jsonEncode(
+        {'from': from, 'to': to, 'to2': to2, 'size': size}));
   }
 
   String stamp(DateTime t) {
@@ -232,15 +303,23 @@ class _HomeState extends State<Home> {
     }
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 72,
-        titleSpacing: 12,
-        title: Row(children: [
-          langMenu(from, (v) => from = v),
-          const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 8),
-              child: Icon(Icons.arrow_forward, color: sun, size: 30)),
-          langMenu(to, (v) => to = v),
-        ]),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(60),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: Row(children: [
+              langMenu(from, (v) => from = v),
+              const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6),
+                  child: Icon(Icons.arrow_forward, color: sun, size: 28)),
+              langMenu(to, (v) => to = v),
+              const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6),
+                  child: Icon(Icons.add, color: sun, size: 28)),
+              langMenu(to2, (v) => to2 = v, none: true),
+            ]),
+          ),
+        ),
         actions: [
           if (Platform.isLinux)
             IconButton(
@@ -311,13 +390,7 @@ class _HomeState extends State<Home> {
                 style: const TextStyle(fontSize: 20)),
             trailing: const Text('INSTALLER',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            onTap: () async {
-              try {
-                await installUpdate(update!.url, say);
-              } catch (e) {
-                say('Mise à jour impossible : $e');
-              }
-            },
+            onTap: install,
           ),
         statusBar(),
         Expanded(
@@ -378,6 +451,15 @@ class _HomeState extends State<Home> {
                     height: 1.2,
                     fontWeight: FontWeight.bold,
                     color: last ? ink : Colors.white)),
+            if (p.dst2 != null) ...[
+              const Divider(),
+              Text(hidden ? '• • •' : p.dst2!,
+                  style: TextStyle(
+                      fontSize: last ? 44 : 28,
+                      height: 1.2,
+                      fontWeight: FontWeight.bold,
+                      color: last ? const Color(0xFF7A1F00) : go)),
+            ],
             const SizedBox(height: 8),
             Text(p.src,
                 style: TextStyle(
