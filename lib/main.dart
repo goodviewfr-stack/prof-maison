@@ -12,10 +12,22 @@ import 'share.dart';
 import 'translator.dart';
 import 'updater.dart';
 
+const ink = Color(0xFF0B0F14);
+const panel = Color(0xFF1B2430);
+const sun = Color(0xFFFFD54A);
+const go = Color(0xFF35E08A);
+
+final theme = ThemeData(
+  colorScheme: ColorScheme.fromSeed(
+          seedColor: sun, brightness: Brightness.dark)
+      .copyWith(primary: sun, onPrimary: ink, surface: ink),
+  scaffoldBackgroundColor: ink,
+);
+
 void main() => runApp(MaterialApp(
       title: 'Prof Maison',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: Colors.teal, brightness: Brightness.dark),
+      theme: theme,
       home: const Home(),
     ));
 
@@ -168,14 +180,31 @@ class _HomeState extends State<Home> {
         phrases.map((p) => '${jsonEncode(p.toJson())}\n').join());
   }
 
-  Widget langMenu(String value, void Function(String) set) =>
-      DropdownButton<String>(
-        value: value,
-        items: [
-          for (final e in langs.entries)
-            DropdownMenuItem(value: e.key, child: Text(e.value))
-        ],
-        onChanged: listening || busy ? null : (v) => change(() => set(v!)),
+  Widget langMenu(String value, void Function(String) set) => Flexible(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+              color: panel, borderRadius: BorderRadius.circular(14)),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              value: value,
+              isExpanded: true,
+              iconSize: 30,
+              style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white),
+              items: [
+                for (final e in langs.entries)
+                  DropdownMenuItem(
+                      value: e.key,
+                      child: Text(e.value, overflow: TextOverflow.ellipsis))
+              ],
+              onChanged:
+                  listening || busy ? null : (v) => change(() => set(v!)),
+            ),
+          ),
+        ),
       );
 
   void change(void Function() f) {
@@ -203,22 +232,26 @@ class _HomeState extends State<Home> {
     }
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 72,
+        titleSpacing: 12,
         title: Row(children: [
           langMenu(from, (v) => from = v),
           const Padding(
               padding: EdgeInsets.symmetric(horizontal: 8),
-              child: Icon(Icons.arrow_forward)),
+              child: Icon(Icons.arrow_forward, color: sun, size: 30)),
           langMenu(to, (v) => to = v),
         ]),
         actions: [
           if (Platform.isLinux)
             IconButton(
               tooltip: 'Installer sur la tablette',
+              iconSize: 30,
               icon: const Icon(Icons.qr_code),
               onPressed: () => showApkQr(context, dir),
             ),
           PopupMenuButton<String>(
             icon: const Icon(Icons.tune),
+            iconSize: 30,
             enabled: !listening && !busy,
             onSelected: (v) => change(() => size = v),
             itemBuilder: (_) => [
@@ -232,6 +265,8 @@ class _HomeState extends State<Home> {
           ),
           IconButton(
             tooltip: 'Cacher les traductions (quiz)',
+            iconSize: 30,
+            color: quiz ? sun : null,
             icon: Icon(quiz ? Icons.visibility_off : Icons.visibility),
             onPressed: () => setState(() {
               quiz = !quiz;
@@ -242,22 +277,40 @@ class _HomeState extends State<Home> {
           ),
           IconButton(
             tooltip: 'Écran noir',
+            iconSize: 30,
             icon: const Icon(Icons.dark_mode),
             onPressed: () => setState(() => dim = true),
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: busy ? null : () => listening ? stop() : start(),
-        icon: Icon(listening ? Icons.pause : Icons.mic),
-        label: Text(listening ? 'Pause' : 'Écouter'),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: SizedBox(
+        height: 80,
+        child: FloatingActionButton.extended(
+          onPressed: busy ? null : () => listening ? stop() : start(),
+          backgroundColor: busy
+              ? Colors.grey
+              : listening
+                  ? const Color(0xFFFF5A5F)
+                  : go,
+          foregroundColor: ink,
+          shape: const StadiumBorder(),
+          extendedPadding: const EdgeInsets.symmetric(horizontal: 48),
+          icon: Icon(listening ? Icons.pause : Icons.mic, size: 36),
+          label: Text(listening ? 'Pause' : 'Écouter',
+              style:
+                  const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
+        ),
       ),
       body: Column(children: [
         if (update != null)
           ListTile(
-            tileColor: Colors.teal.shade900,
-            title: Text('Nouvelle version ${update!.build}'),
-            trailing: const Text('INSTALLER'),
+            tileColor: sun,
+            textColor: ink,
+            title: Text('Nouvelle version ${update!.build}',
+                style: const TextStyle(fontSize: 20)),
+            trailing: const Text('INSTALLER',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             onTap: () async {
               try {
                 await installUpdate(update!.url, say);
@@ -266,26 +319,78 @@ class _HomeState extends State<Home> {
               }
             },
           ),
-        Padding(padding: const EdgeInsets.all(8), child: Text(status)),
+        statusBar(),
         Expanded(
-          child: ListView.builder(
-            reverse: true,
-            padding: const EdgeInsets.only(bottom: 90),
-            itemCount: phrases.length,
-            itemBuilder: (_, i) {
-              final p = phrases[phrases.length - 1 - i];
-              return ListTile(
-                title: Text(quiz && !p.revealed ? '• • •' : p.dst,
-                    style: const TextStyle(fontSize: 26)),
-                subtitle: Text(p.src, style: const TextStyle(fontSize: 18)),
-                trailing: Text(stamp(p.time)),
-                onTap: () => setState(() => p.revealed = !p.revealed),
-                onLongPress: () => delete(p),
-              );
-            },
-          ),
+          child: phrases.isEmpty
+              ? const Center(
+                  child: Icon(Icons.record_voice_over,
+                      size: 140, color: panel))
+              : ListView.builder(
+                  reverse: true,
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 112),
+                  itemCount: phrases.length,
+                  itemBuilder: (_, i) =>
+                      card(phrases[phrases.length - 1 - i], i == 0),
+                ),
         ),
       ]),
+    );
+  }
+
+  Widget statusBar() => Container(
+        width: double.infinity,
+        margin: const EdgeInsets.all(12),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        decoration: BoxDecoration(
+            color: listening ? go : panel,
+            borderRadius: BorderRadius.circular(16)),
+        child: Row(children: [
+          Icon(listening ? Icons.hearing : Icons.info_outline,
+              color: listening ? ink : sun, size: 30),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(status,
+                style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: listening ? ink : Colors.white)),
+          ),
+        ]),
+      );
+
+  // La dernière phrase ressort : grande, sur fond jaune.
+  Widget card(Phrase p, bool last) {
+    final hidden = quiz && !p.revealed;
+    return Card(
+      color: last ? sun : panel,
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => setState(() => p.revealed = !p.revealed),
+        onLongPress: () => delete(p),
+        child: Padding(
+          padding: EdgeInsets.all(last ? 24 : 16),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(hidden ? '• • •' : p.dst,
+                style: TextStyle(
+                    fontSize: last ? 44 : 28,
+                    height: 1.2,
+                    fontWeight: FontWeight.bold,
+                    color: last ? ink : Colors.white)),
+            const SizedBox(height: 8),
+            Text(p.src,
+                style: TextStyle(
+                    fontSize: last ? 24 : 20,
+                    color: last ? ink : const Color(0xFF8FD3FF))),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Text(stamp(p.time),
+                  style: TextStyle(color: last ? ink : Colors.white60)),
+            ),
+          ]),
+        ),
+      ),
     );
   }
 }
