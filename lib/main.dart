@@ -58,7 +58,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   final phrases = <Phrase>[];
   final recorder = AudioRecorder();
-  String from = 'auto', size = 'small';
+  String from = 'fr', size = 'small'; // from : langue parlée
   String status = 'Appuie sur Écouter';
   bool listening = false, busy = false, quiz = false, dim = false;
   bool controls = false; // boutons rappelés pendant l'écoute
@@ -131,8 +131,7 @@ class _HomeState extends State<Home> {
     dir = (await getApplicationSupportDirectory()).path;
     if (settings.existsSync()) {
       final j = jsonDecode(settings.readAsStringSync());
-      // L'ancien réglage « from » est ignoré : détection automatique.
-      from = j['input'] ?? from;
+      if (langs.containsKey(j['input'])) from = j['input'];
       size = j['size'];
     }
     if (history.existsSync()) {
@@ -156,7 +155,7 @@ class _HomeState extends State<Home> {
       final models = Models(dir, size);
       await models.ensure(say);
       translators = {
-        for (final a in from == 'auto' ? langs.keys : [from])
+        for (final a in langs.keys)
           for (final b in langs.keys)
             if (a != b) '$a>$b': Translator(a, b)
       };
@@ -164,7 +163,7 @@ class _HomeState extends State<Home> {
         await t.prepare(say);
       }
       say('Chargement de la reconnaissance vocale…');
-      asr = await Asr.start(models, from == 'auto' ? '' : from, onText);
+      asr = await Asr.start(models, from, onText);
       await openMic();
       await WakelockPlus.enable();
       listening = true;
@@ -214,13 +213,15 @@ class _HomeState extends State<Home> {
     say('En pause');
   }
 
-  void onText(String text, String detected) {
+  void select(String l) {
+    if (busy || l == from) return;
+    change(() => from = l);
+    asr?.setLanguage(l);
+  }
+
+  void onText(String text, String lang) {
     final ts = translators;
     if (ts.isEmpty) return;
-    // Langue hors des trois : on garde celle de la phrase précédente.
-    final lang = langs.containsKey(detected)
-        ? detected
-        : (phrases.isEmpty ? 'fr' : phrases.last.lang);
     final p = Phrase(DateTime.now(), lang,
         {for (final l in langs.keys) l: l == lang ? text : '…'});
     setState(() => phrases.add(p));
@@ -292,19 +293,39 @@ class _HomeState extends State<Home> {
     );
   }
 
-  // Titres des trois colonnes ; en vert quand ça écoute.
-  Widget header() => Container(
-        color: listening ? go : panel,
-        padding: const EdgeInsets.symmetric(vertical: 4),
+  // Toucher un titre choisit la langue parlée ; vert quand ça écoute.
+  Widget header() => ColoredBox(
+        color: panel,
         child: Row(children: [
-          for (final name in langs.values)
+          for (final e in langs.entries)
             Expanded(
-              child: Text(name,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: listening ? ink : sun)),
+              child: Material(
+                color: e.key != from
+                    ? panel
+                    : listening
+                        ? go
+                        : sun,
+                child: InkWell(
+                  onTap: () => select(e.key),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (e.key == from)
+                            const Icon(Icons.mic, size: 18, color: ink),
+                          Flexible(
+                            child: Text(e.value,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: e.key == from ? ink : sun)),
+                          ),
+                        ]),
+                  ),
+                ),
+              ),
             ),
         ]),
       );
@@ -370,15 +391,8 @@ class _HomeState extends State<Home> {
             PopupMenuButton<String>(
               icon: const Icon(Icons.tune),
               enabled: !listening && !busy,
-              onSelected: (v) => change(() =>
-                  v == 'small' || v == 'base' ? size = v : from = v),
+              onSelected: (v) => change(() => size = v),
               itemBuilder: (_) => [
-                for (final e in {'auto': 'Langue parlée : auto', ...langs}.entries)
-                  CheckedPopupMenuItem(
-                      value: e.key,
-                      checked: from == e.key,
-                      child: Text(e.value)),
-                const PopupMenuDivider(),
                 CheckedPopupMenuItem(
                     value: 'small', checked: size == 'small',
                     child: const Text('Précis (small)')),
